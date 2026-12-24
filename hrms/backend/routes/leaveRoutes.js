@@ -1,35 +1,44 @@
 const router = require("express").Router();
-const { pool } = require("../config/db");
+const Employee = require("../models/Employee");
 const { protect, allowRoles } = require("../middleware/auth");
 router.use(protect);
-function shape(row) { return { ...row, _id: row.id, user: { _id: row.userId, id: row.userId, name: row.name, email: row.email } }; }
-router.post("/", async (req, res, next) => {
-  try {
-    const { leaveType, startDate, endDate, reason } = req.body;
-    if (!leaveType || !startDate || !endDate || !reason) return res.status(400).json({ message: "All leave fields are required" });
-    if (new Date(endDate) < new Date(startDate)) return res.status(400).json({ message: "End date cannot be before start date" });
-    if (!["Casual", "Sick", "Earned"].includes(leaveType)) return res.status(400).json({ message: "Invalid leave type" });
-    const [result] = await pool.query("INSERT INTO leaves (userId, leaveType, startDate, endDate, reason) VALUES (?, ?, ?, ?, ?)", [req.user.id, leaveType, startDate, endDate, reason.trim()]);
-    const [rows] = await pool.query("SELECT l.*, u.name, u.email FROM leaves l JOIN users u ON u.id = l.userId WHERE l.id = ?", [result.insertId]);
-    res.status(201).json({ message: "Leave request submitted", leave: shape(rows[0]) });
-  } catch (e) { next(e); }
-});
 router.get("/", async (req, res, next) => {
   try {
-    const adminView = ["admin", "manager"].includes(req.user.role);
-    const sql = `SELECT l.*, u.name, u.email FROM leaves l JOIN users u ON u.id = l.userId ${adminView ? "" : "WHERE l.userId = ?"} ORDER BY l.createdAt DESC`;
-    const [rows] = await pool.query(sql, adminView ? [] : [req.user.id]);
-    res.json({ leaves: rows.map(shape) });
+    const filter = {};
+    if (req.query.search) {
+      const re = new RegExp(req.query.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      filter.$or = ["employeeId", "name", "email", "designation"].map(k => ({ [k]: re }));
+    }
+    if (["Active", "Inactive"].includes(req.query.status)) filter.status = req.query.status;
+    const employees = await Employee.find(filter).sort({ createdAt: -1 });
+    res.json({ count: employees.length, employees });
   } catch (e) { next(e); }
 });
-router.patch("/:id/status", allowRoles("admin", "manager"), async (req, res, next) => {
+router.get("/:id", async (req, res, next) => {
   try {
-    const { status } = req.body;
-    if (!["Approved", "Rejected"].includes(status)) return res.status(400).json({ message: "Status must be Approved or Rejected" });
-    const [result] = await pool.query("UPDATE leaves SET status = ?, reviewedBy = ? WHERE id = ?", [status, req.user.id, req.params.id]);
-    if (!result.affectedRows) return res.status(404).json({ message: "Leave request not found" });
-    const [rows] = await pool.query("SELECT l.*, u.name, u.email FROM leaves l JOIN users u ON u.id = l.userId WHERE l.id = ?", [req.params.id]);
-    res.json({ message: "Leave request updated", leave: shape(rows[0]) });
+    const item = await Employee.findById(req.params.id);
+    if (!item) return res.status(404).json({ message: "Employee not found" });
+    res.json({ employee: item });
+  } catch (e) { next(e); }
+});
+router.post("/", allowRoles("admin", "manager"), async (req, res, next) => {
+  try {
+    const item = await Employee.create(req.body);
+    res.status(201).json({ message: "Employee added", employee: item });
+  } catch (e) { next(e); }
+});
+router.put("/:id", allowRoles("admin", "manager"), async (req, res, next) => {
+  try {
+    const item = await Employee.findByIdAndUpdate(req.params.id, req.body, { returnDocument: "after", runValidators: true });
+    if (!item) return res.status(404).json({ message: "Employee not found" });
+    res.json({ message: "Employee updated", employee: item });
+  } catch (e) { next(e); }
+});
+router.delete("/:id", allowRoles("admin"), async (req, res, next) => {
+  try {
+    const item = await Employee.findByIdAndDelete(req.params.id);
+    if (!item) return res.status(404).json({ message: "Employee not found" });
+    res.json({ message: "Employee deleted" });
   } catch (e) { next(e); }
 });
 module.exports = router;
